@@ -49,7 +49,12 @@ from pyatmo.const import (
     TOO_MANY_REQUESTS_ERROR_CODE,
     WEBHOOK_ENDPOINT,
 )
-from pyatmo.exceptions import ApiError, ApiThrottlingError, ApiTooManyRequestError
+from pyatmo.exceptions import (
+    ApiError,
+    ApiThrottlingError,
+    ApiTooManyRequestError,
+    LocalRateLimitError,
+)
 from pyatmo.helpers import home_suffix
 
 LOG: logging.Logger = logging.getLogger(__name__)
@@ -219,6 +224,19 @@ class AbstractAsyncAuth(ABC):
             self._request_times.popleft()
         return len(self._request_times)
 
+    def request_retry_after(self, *, priority: bool = False) -> float:
+        """Return seconds until the local budget and cooldown permit a call."""
+        delay = max(0.0, self._cooldown_until - monotonic())
+        count = self.calls_in_last_hour
+        if self._hourly_budget is not None:
+            limit = self._hourly_budget - (0 if priority else self._command_reserve)
+            if count >= limit:
+                delay = max(
+                    delay,
+                    self._request_times[count - limit] + RATE_LIMIT_WINDOW - monotonic(),
+                )
+        return delay
+
     def configure_request_budget(
         self, hourly_limit: int | None, command_reserve: int = 0
     ) -> None:
@@ -255,14 +273,16 @@ class AbstractAsyncAuth(ABC):
             remaining = self._cooldown_until - monotonic()
             if remaining > MAX_RETRY_AFTER:
                 msg = f"Netatmo API cooldown active ({remaining:.1f}s remaining)"
-                raise ApiError(msg, status=TOO_MANY_REQUESTS_ERROR_CODE)
+                raise LocalRateLimitError(msg, retry_after=remaining)
             if remaining > 0:
                 await asyncio.sleep(remaining)
             if self._hourly_budget is not None:
                 limit = self._hourly_budget - (0 if priority else self._command_reserve)
                 if self.calls_in_last_hour >= limit:
                     msg = "Local Netatmo API request budget exhausted"
-                    raise ApiError(msg, status=TOO_MANY_REQUESTS_ERROR_CODE)
+                    raise LocalRateLimitError(
+                        msg, retry_after=self.request_retry_after(priority=priority)
+                    )
             yield
         finally:
             self._request_lock.release()
@@ -530,6 +550,7 @@ class AbstractAsyncAuth(ABC):
                 resp_status == FORBIDDEN_ERROR_CODE
                 and error_code == THROTTLING_ERROR_CODE
             ):
+                self._record_cooldown(resp)
                 raise ApiThrottlingError(message, status=resp_status, code=error_code)
 
             # Deliberately no special case for a rejected home id here: the
