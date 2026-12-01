@@ -74,9 +74,9 @@ class Home:
 
         self.auth = auth
         self._thermmode_lock = asyncio.Lock()
-        self._thermmode_pending: (
-            tuple[dict[str, str], asyncio.Future[bool]] | None
-        ) = None
+        self._thermmode_pending: tuple[dict[str, str], asyncio.Future[bool]] | None = (
+            None
+        )
         self.entity_id = raw_data["id"]
         self.name = raw_data.get("name", "Unknown")
         self.altitude = raw_data.get("altitude")
@@ -455,8 +455,6 @@ class Home:
                     params=post_params,
                 )
                 success = (await resp.json()).get("status") == "ok"
-            result.set_result(success)
-            return success
         except asyncio.CancelledError:
             result.cancel()
             raise
@@ -465,6 +463,9 @@ class Home:
             # Retrieve the exception even when no duplicate caller joined.
             result.exception()
             raise
+        else:
+            result.set_result(success)
+            return success
         finally:
             if (
                 self._thermmode_pending is not None
