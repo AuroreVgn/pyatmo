@@ -11,6 +11,7 @@ from pyatmo.exceptions import (
     InvalidHomeError,
     InvalidRoomError,
     InvalidScheduleError,
+    LocalRateLimitError,
     NoDeviceError,
     NoScheduleError,
 )
@@ -40,6 +41,7 @@ __all__: list[str] = [
     "InvalidRoomError",
     "InvalidScheduleError",
     "LifecycleStatus",
+    "LocalRateLimitError",
     "Module",
     "NoDeviceError",
     "NoScheduleError",
