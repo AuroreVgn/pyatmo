@@ -26,7 +26,7 @@ class Transport:
         self.calls = []
 
     @asynccontextmanager
-    async def post(self, url, **kwargs):
+    async def post(self, url, **_kwargs):
         self.calls.append(url)
         yield MockResponse({"status": "ok"}, 200)
 
@@ -75,7 +75,7 @@ async def test_daily_http_dispatch_budget(monkeypatch, limited):
         assert total == 2976
         assert peak == 124
         assert blocked == 0
-    print(
+    print(  # noqa: T201 - benchmark output for CI
         f"limited={limited} HTTP={total} blocked={blocked} "
         f"commands={commands} peak_hour={peak}"
     )
