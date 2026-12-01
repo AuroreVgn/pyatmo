@@ -9,11 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Configurable rolling API budget (90 requests/hour by default, including a
+  reserve of 20 for control commands), anticipating the March 2027 quota.
+- Local rate-limit errors, retry timing and request statistics for consumers.
+
 - `NRV.motor_position`: the radiator valve's raw motor position from
   `motor_data_event` webhooks (not reported by `/homestatus`). It was dropped
   because only covers with `current_position` received the value
   
 ### Fixed
+
+- Serialize API requests, share server cooldowns and prioritize control commands.
+- Coalesce concurrent identical heating-mode commands while preserving order
+  for conflicting commands.
+- Preserve request arguments across retries.
 
 - Keep camera events across `/homestatus` updates, which omit them or report an
   empty list. Each status poll used to replace the events from the last
