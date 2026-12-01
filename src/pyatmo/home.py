@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, Any, cast
 
@@ -72,6 +73,10 @@ class Home:
         """Initialize a Netatmo home instance."""
 
         self.auth = auth
+        self._thermmode_lock = asyncio.Lock()
+        self._thermmode_pending: (
+            tuple[dict[str, str], asyncio.Future[bool]] | None
+        ) = None
         self.entity_id = raw_data["id"]
         self.name = raw_data.get("name", "Unknown")
         self.altitude = raw_data.get("altitude")
@@ -437,12 +442,35 @@ class Home:
             schedule_id,
         )
 
-        resp: ClientResponse = await self.auth.async_post_api_request(
-            endpoint=SETTHERMMODE_ENDPOINT,
-            params=post_params,
-        )
+        pending = self._thermmode_pending
+        if pending is not None and pending[0] == post_params:
+            return await asyncio.shield(pending[1])
 
-        return (await resp.json()).get("status") == "ok"
+        result: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        self._thermmode_pending = (post_params, result)
+        try:
+            async with self._thermmode_lock:
+                resp: ClientResponse = await self.auth.async_post_api_request(
+                    endpoint=SETTHERMMODE_ENDPOINT,
+                    params=post_params,
+                )
+                success = (await resp.json()).get("status") == "ok"
+            result.set_result(success)
+            return success
+        except asyncio.CancelledError:
+            result.cancel()
+            raise
+        except Exception as exc:
+            result.set_exception(exc)
+            # Retrieve the exception even when no duplicate caller joined.
+            result.exception()
+            raise
+        finally:
+            if (
+                self._thermmode_pending is not None
+                and self._thermmode_pending[1] is result
+            ):
+                self._thermmode_pending = None
 
     async def async_switch_schedule(self, schedule_id: str) -> bool:
         """Switch the schedule."""
