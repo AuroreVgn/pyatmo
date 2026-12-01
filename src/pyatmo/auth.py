@@ -41,6 +41,9 @@ from pyatmo.const import (
     ERRORS,
     FORBIDDEN_ERROR_CODE,
     HOME,
+    SETTHERMMODE_ENDPOINT,
+    SETSTATE_ENDPOINT,
+    SWITCHHOMESCHEDULE_ENDPOINT,
     THROTTLING_ERROR_CODE,
     TOO_MANY_REQUESTS_ERROR_CODE,
     WEBHOOK_ENDPOINT,
@@ -195,6 +198,11 @@ class AbstractAsyncAuth(ABC):
         self.websession: ClientSession = websession
         self.base_url: str = base_url
         self._request_lock = asyncio.Lock()
+        self._priority_waiters = 0
+        self._priority_idle = asyncio.Event()
+        self._priority_idle.set()
+        self._hourly_budget: int | None = None
+        self._command_reserve = 0
         self._cooldown_until = 0.0
         self._request_times: deque[float] = deque()
 
@@ -206,17 +214,53 @@ class AbstractAsyncAuth(ABC):
             self._request_times.popleft()
         return len(self._request_times)
 
+    def configure_request_budget(
+        self, hourly_limit: int | None, command_reserve: int = 0
+    ) -> None:
+        """Set an optional local rolling budget, reserving calls for commands."""
+        if hourly_limit is not None and hourly_limit <= 0:
+            raise ValueError("Hourly limit must be positive")
+        if command_reserve < 0 or (
+            hourly_limit is None and command_reserve != 0
+        ) or (hourly_limit is not None and command_reserve >= hourly_limit):
+            raise ValueError("Invalid command reserve")
+        self._hourly_budget = hourly_limit
+        self._command_reserve = command_reserve
+
     @asynccontextmanager
-    async def _request_slot(self) -> AsyncIterator[None]:
+    async def _request_slot(self, *, priority: bool = False) -> AsyncIterator[None]:
         """Serialize JSON requests and respect a shared server cooldown."""
-        async with self._request_lock:
+        if priority:
+            self._priority_waiters += 1
+            self._priority_idle.clear()
+        try:
+            while True:
+                if not priority:
+                    await self._priority_idle.wait()
+                await self._request_lock.acquire()
+                if priority or not self._priority_waiters:
+                    break
+                self._request_lock.release()
+        finally:
+            if priority:
+                self._priority_waiters -= 1
+                if not self._priority_waiters:
+                    self._priority_idle.set()
+        try:
             remaining = self._cooldown_until - monotonic()
             if remaining > MAX_RETRY_AFTER:
                 msg = f"Netatmo API cooldown active ({remaining:.1f}s remaining)"
                 raise ApiError(msg, status=TOO_MANY_REQUESTS_ERROR_CODE)
             if remaining > 0:
                 await asyncio.sleep(remaining)
+            if self._hourly_budget is not None:
+                limit = self._hourly_budget - (0 if priority else self._command_reserve)
+                if self.calls_in_last_hour >= limit:
+                    msg = "Local Netatmo API request budget exhausted"
+                    raise ApiError(msg, status=TOO_MANY_REQUESTS_ERROR_CODE)
             yield
+        finally:
+            self._request_lock.release()
 
     def _record_request(self) -> None:
         """Record an actual HTTP attempt immediately before dispatch."""
@@ -297,7 +341,13 @@ class AbstractAsyncAuth(ABC):
     ) -> ClientResponse:
         """Wrap async post requests."""
 
-        async with self._request_slot():
+        priority = urlsplit(url).path in {
+            SETTHERMMODE_ENDPOINT,
+            SETSTATE_ENDPOINT,
+            SWITCHHOMESCHEDULE_ENDPOINT,
+            "/api/setroomthermpoint",
+        }
+        async with self._request_slot(priority=priority):
             access_token: str = await self.get_access_token()
             headers: dict[str, str] = {AUTHORIZATION_HEADER: f"Bearer {access_token}"}
 
