@@ -63,6 +63,10 @@ MULTIPLIER = 1
 MAX_BACKOFF = 8  # cap on a single fallback wait
 MAX_RETRY_AFTER = 60  # maximum inline wait; longer cooldowns fail fast
 RATE_LIMIT_WINDOW = 3600
+# Netatmo announced 100 calls/user/hour from March 1, 2027.
+# Leave headroom for requests outside this auth instance.
+DEFAULT_HOURLY_BUDGET = 90
+DEFAULT_COMMAND_RESERVE = 20
 
 # Rendering of a webhook URL for logs - see _redact_webhook_url.
 REDACTED_PLACEHOLDER: Final[str] = "<redacted>"
@@ -202,8 +206,8 @@ class AbstractAsyncAuth(ABC):
         self._priority_waiters = 0
         self._priority_idle = asyncio.Event()
         self._priority_idle.set()
-        self._hourly_budget: int | None = None
-        self._command_reserve = 0
+        self._hourly_budget: int | None = DEFAULT_HOURLY_BUDGET
+        self._command_reserve = DEFAULT_COMMAND_RESERVE
         self._cooldown_until = 0.0
         self._request_times: deque[float] = deque()
 
