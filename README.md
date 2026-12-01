@@ -35,6 +35,46 @@ Once installed you can simply add `pyatmo` to your Python 3 scripts by including
 The module requires a valid user account and a registered application.
 Be aware that the module may stop working if Netatmo decides to change their API.
 
+## API rate limits and request coordination
+
+Netatmo has announced a reduction in its API rate limit effective **March 1, 2027**, from **500 to 100 calls per user per hour** (see [discussion of the announcement](https://github.com/philippelt/netatmo-api-python/issues/109#issuecomment-7307124321)).
+
+To anticipate this change, pyatmo applies a conservative local budget by default:
+
+| Setting | Default |
+| --- | ---: |
+| Rolling window | 60 minutes |
+| Total JSON API request budget | 90 calls |
+| Budget available to non-priority requests | 70 calls |
+| Capacity reserved for priority commands | 20 calls |
+| Headroom below the announced server limit | 10 calls |
+
+These local defaults are design choices, not additional limits imposed by Netatmo. They apply immediately, including before March 2027.
+
+JSON API requests are serialized per authentication instance. Pending heating and device control commands (`setthermmode`, `setroomthermpoint`, `switchhomeschedule`, and `setstate`) take precedence over queued non-priority requests without interrupting an active request. Identical concurrent thermostat mode commands on the same home share a single operation; later commands are not suppressed.
+
+HTTP 429 responses establish a shared cooldown using the server's `Retry-After` header when available. Known concurrency errors may be retried with bounded exponential backoff and jitter when no server hint is available. Server hints longer than 60 seconds are not retried inline; the full cooldown is retained. Other HTTP 429 errors are not automatically retried. Requests exceeding the local budget raise an `ApiError` with status 429 without sending an HTTP request.
+
+### Configuring the budget
+
+Applications can override the defaults on their existing `AbstractAsyncAuth` instance:
+
+```python
+auth.configure_request_budget(hourly_limit=90, command_reserve=20)
+```
+
+The reserve is part of the total budget, not an additional allowance. To disable the local budget explicitly:
+
+```python
+auth.configure_request_budget(None)
+```
+
+Disabling the budget does not disable request serialization or server cooldown handling. The rolling count of JSON HTTP attempts, including retries, is available through `auth.calls_in_last_hour`.
+
+### Limitations
+
+The budget and cooldown are local to an authentication instance and are not persisted across restarts. OAuth token requests, camera image requests and requests made by other applications or instances are not included in the counter. Consequently, the 10-call headroom cannot guarantee compliance with the account-wide server quota or eliminate all HTTP 429 responses. Applications such as Home Assistant should adapt their polling frequency to the available budget and handle local rate-limit errors appropriately.
+
 ## Development
 
 Prerequisits:
