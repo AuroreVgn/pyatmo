@@ -41,10 +41,13 @@ from pyatmo.const import (
     ERRORS,
     FORBIDDEN_ERROR_CODE,
     HOME,
+    SETPERSONSAWAY_ENDPOINT,
+    SETPERSONSHOME_ENDPOINT,
     SETROOMTHERMPOINT_ENDPOINT,
     SETSTATE_ENDPOINT,
     SETTHERMMODE_ENDPOINT,
     SWITCHHOMESCHEDULE_ENDPOINT,
+    SYNCHOMESCHEDULE_ENDPOINT,
     THROTTLING_ERROR_CODE,
     TOO_MANY_REQUESTS_ERROR_CODE,
     WEBHOOK_ENDPOINT,
@@ -215,6 +218,9 @@ class AbstractAsyncAuth(ABC):
         self._command_reserve = DEFAULT_COMMAND_RESERVE
         self._cooldown_until = 0.0
         self._request_times: deque[float] = deque()
+        self._total_requests = 0
+        self._rate_limit_responses = 0
+        self._local_rejections = 0
 
     @property
     def calls_in_last_hour(self) -> int:
@@ -223,6 +229,20 @@ class AbstractAsyncAuth(ABC):
         while self._request_times and self._request_times[0] <= cutoff:
             self._request_times.popleft()
         return len(self._request_times)
+
+    def request_statistics(self) -> dict[str, int | float | None]:
+        """Return local counters without credentials or payloads."""
+        count = self.calls_in_last_hour
+        return {
+            "calls_last_hour": count,
+            "hourly_budget": self._hourly_budget,
+            "command_reserve": self._command_reserve,
+            "remaining": None if self._hourly_budget is None else max(0, self._hourly_budget - count),
+            "total_requests": self._total_requests,
+            "rate_limit_responses": self._rate_limit_responses,
+            "local_rejections": self._local_rejections,
+            "retry_after": self.request_retry_after(),
+        }
 
     def request_retry_after(self, *, priority: bool = False) -> float:
         """Return seconds until the local budget and cooldown permit a call."""
@@ -273,6 +293,7 @@ class AbstractAsyncAuth(ABC):
             remaining = self._cooldown_until - monotonic()
             if remaining > MAX_RETRY_AFTER:
                 msg = f"Netatmo API cooldown active ({remaining:.1f}s remaining)"
+                self._local_rejections += 1
                 raise LocalRateLimitError(msg, retry_after=remaining)
             if remaining > 0:
                 await asyncio.sleep(remaining)
@@ -280,6 +301,7 @@ class AbstractAsyncAuth(ABC):
                 limit = self._hourly_budget - (0 if priority else self._command_reserve)
                 if self.calls_in_last_hour >= limit:
                     msg = "Local Netatmo API request budget exhausted"
+                    self._local_rejections += 1
                     raise LocalRateLimitError(
                         msg, retry_after=self.request_retry_after(priority=priority)
                     )
@@ -291,11 +313,13 @@ class AbstractAsyncAuth(ABC):
         """Record an actual HTTP attempt immediately before dispatch."""
         _ = self.calls_in_last_hour
         self._request_times.append(monotonic())
+        self._total_requests += 1
 
     def _record_cooldown(
         self, resp: ClientResponse, *, fallback: float = INITIAL_BACKOFF
     ) -> None:
         """Share Retry-After across callers, including unrecognized 429s."""
+        self._rate_limit_responses += 1
         delay = _parse_retry_after(resp.headers.get("Retry-After"))
         if delay is None:
             delay = fallback
@@ -373,6 +397,9 @@ class AbstractAsyncAuth(ABC):
             SETSTATE_ENDPOINT,
             SWITCHHOMESCHEDULE_ENDPOINT,
             SETROOMTHERMPOINT_ENDPOINT,
+            SETPERSONSAWAY_ENDPOINT,
+            SETPERSONSHOME_ENDPOINT,
+            SYNCHOMESCHEDULE_ENDPOINT,
         }
         async with self._request_slot(priority=priority):
             access_token: str = await self.get_access_token()
