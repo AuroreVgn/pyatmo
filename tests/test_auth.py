@@ -31,6 +31,7 @@ from pyatmo.exceptions import (
     ApiThrottlingError,
     ApiTooManyRequestError,
     InvalidHomeError,
+    LocalRateLimitError,
 )
 
 from .common import MockResponse
@@ -1441,3 +1442,37 @@ async def test_default_budget_reserves_twenty_of_ninety_calls(auth):
     auth.configure_request_budget(None)
     async with auth._request_slot():
         pass
+
+
+async def test_budget_reopens_after_rolling_window(auth, monkeypatch):
+    """Expired attempts release capacity without a reload."""
+    clock = 10000.0
+    monkeypatch.setattr("pyatmo.auth.monotonic", lambda: clock)
+    auth.configure_request_budget(2, 1)
+    auth._record_request()
+    assert auth.request_retry_after() == 3600
+    assert auth.request_retry_after(priority=True) == 0
+    with pytest.raises(LocalRateLimitError) as error:
+        async with auth._request_slot():
+            pytest.fail("Budget exhausted")
+    assert error.value.retry_after == 3600
+    clock += 3600
+    async with auth._request_slot():
+        assert auth.calls_in_last_hour == 0
+
+
+async def test_cancelled_priority_waiter_releases_queue(auth):
+    """Cancellation must not strand background callers."""
+    async def command():
+        async with auth._request_slot(priority=True):
+            pass
+
+    async with auth._request_slot():
+        task = asyncio.create_task(command())
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    async with asyncio.timeout(1):
+        async with auth._request_slot():
+            pass
