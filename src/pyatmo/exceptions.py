@@ -86,3 +86,12 @@ class ApiTooManyRequestError(ApiError):
         """Initialize with an optional server-provided retry delay (seconds)."""
         super().__init__(message, status=status, code=code)
         self.retry_after = retry_after
+
+
+class LocalRateLimitError(ApiError):
+    """Raised before dispatch when a local budget or cooldown blocks a call."""
+
+    def __init__(self, message: str, retry_after: float) -> None:
+        """Expose the delay without implying an actual HTTP response."""
+        super().__init__(message, status=429)
+        self.retry_after = retry_after
