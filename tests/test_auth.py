@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from json import JSONDecodeError
@@ -21,6 +22,7 @@ from pyatmo.auth import (
     AbstractAsyncAuth,
     _parse_retry_after,
     _redact_webhook_url,
+    _retry_concurrency,
     _wait_retry_after,
 )
 from pyatmo.const import CONCURRENCY_ERROR_CODE, THROTTLING_ERROR_CODE
@@ -139,11 +141,13 @@ def test_wait_retry_after_uses_server_hint():
     assert _wait_retry_after(state) == 3.0
 
 
-def test_wait_retry_after_caps_server_hint():
-    """A huge server hint is capped to MAX_RETRY_AFTER."""
+def test_wait_retry_after_preserves_server_hint():
+    """Long server hints are preserved but not retried inline."""
     state = _retry_state(ApiTooManyRequestError("boom", retry_after=9999.0))
 
-    assert _wait_retry_after(state) == MAX_RETRY_AFTER
+    assert _wait_retry_after(state) == 9999.0
+    assert not _retry_concurrency(ApiTooManyRequestError(retry_after=9999.0))
+    assert _retry_concurrency(ApiTooManyRequestError(retry_after=MAX_RETRY_AFTER))
 
 
 def test_wait_retry_after_falls_back_without_hint():
@@ -1339,3 +1343,50 @@ async def test_throttling_error_carries_status_and_code(auth):
 
     assert exc_info.value.status == 403
     assert exc_info.value.code == 26
+
+
+async def test_request_slot_serializes_callers(auth):
+    """Only one JSON request can occupy the slot at a time."""
+    entered = asyncio.Event()
+
+    async def second():
+        async with auth._request_slot():
+            entered.set()
+
+    async with auth._request_slot():
+        task = asyncio.create_task(second())
+        await asyncio.sleep(0)
+        assert not entered.is_set()
+
+    await task
+    assert entered.is_set()
+
+
+async def test_long_cooldown_blocks_other_callers(auth):
+    """An unknown 429 with a long hint blocks subsequent HTTP attempts."""
+    resp = MockResponse({"error": {"code": 99}}, 429)
+    resp.headers["Retry-After"] = "300"
+    auth._record_cooldown(resp)
+
+    with pytest.raises(ApiError) as exc_info:
+        async with auth._request_slot():
+            pytest.fail("Request must not be sent during cooldown")
+
+    assert exc_info.value.status == 429
+    assert auth.calls_in_last_hour == 0
+
+
+def test_request_count(auth):
+    """Each dispatch is counted independently."""
+    auth._record_request()
+    auth._record_request()
+    assert auth.calls_in_last_hour == 2
+
+
+def test_prepare_request_arguments_preserves_retry_payload(auth):
+    """Preparing a request must not mutate the caller's retry parameters."""
+    params = {"params": {"home_id": "home"}, "json": {"zones": []}}
+    first = auth.prepare_request_arguments(params)
+    second = auth.prepare_request_arguments(params)
+    assert first == second
+    assert params == {"params": {"home_id": "home"}, "json": {"zones": []}}
