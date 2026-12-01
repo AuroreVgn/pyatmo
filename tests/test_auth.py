@@ -1351,10 +1351,10 @@ async def test_request_slot_serializes_callers(auth):
     entered = asyncio.Event()
 
     async def second():
-        async with auth._request_slot():
+        async with auth._request_slot():  # noqa: SLF001
             entered.set()
 
-    async with auth._request_slot():
+    async with auth._request_slot():  # noqa: SLF001
         task = asyncio.create_task(second())
         await asyncio.sleep(0)
         assert not entered.is_set()
@@ -1367,10 +1367,10 @@ async def test_long_cooldown_blocks_other_callers(auth):
     """An unknown 429 with a long hint blocks subsequent HTTP attempts."""
     resp = MockResponse({"error": {"code": 99}}, 429)
     resp.headers["Retry-After"] = "300"
-    auth._record_cooldown(resp)
+    auth._record_cooldown(resp)  # noqa: SLF001
 
     with pytest.raises(ApiError) as exc_info:
-        async with auth._request_slot():
+        async with auth._request_slot():  # noqa: SLF001
             pytest.fail("Request must not be sent during cooldown")
 
     assert exc_info.value.status == 429
@@ -1379,8 +1379,8 @@ async def test_long_cooldown_blocks_other_callers(auth):
 
 def test_request_count(auth):
     """Each dispatch is counted independently."""
-    auth._record_request()
-    auth._record_request()
+    auth._record_request()  # noqa: SLF001
+    auth._record_request()  # noqa: SLF001
     assert auth.calls_in_last_hour == 2
 
 
@@ -1396,15 +1396,15 @@ def test_prepare_request_arguments_preserves_retry_payload(auth):
 async def test_budget_reserves_calls_for_commands(auth):
     """Background requests cannot consume the reserved command budget."""
     auth.configure_request_budget(3, 1)
-    auth._record_request()
-    auth._record_request()
+    auth._record_request()  # noqa: SLF001
+    auth._record_request()  # noqa: SLF001
     with pytest.raises(ApiError, match="budget exhausted"):
-        async with auth._request_slot():
+        async with auth._request_slot():  # noqa: SLF001
             pytest.fail("Background request should be blocked")
-    async with auth._request_slot(priority=True):
-        auth._record_request()
+    async with auth._request_slot(priority=True):  # noqa: SLF001
+        auth._record_request()  # noqa: SLF001
     with pytest.raises(ApiError, match="budget exhausted"):
-        async with auth._request_slot(priority=True):
+        async with auth._request_slot(priority=True):  # noqa: SLF001
             pytest.fail("Hard local limit should apply to commands too")
 
 
@@ -1413,10 +1413,10 @@ async def test_priority_overtakes_waiting_background_request(auth):
     order = []
 
     async def request(priority):
-        async with auth._request_slot(priority=priority):
+        async with auth._request_slot(priority=priority):  # noqa: SLF001
             order.append(priority)
 
-    async with auth._request_slot():
+    async with auth._request_slot():  # noqa: SLF001
         background = asyncio.create_task(request(False))
         await asyncio.sleep(0)
         command = asyncio.create_task(request(True))
@@ -1428,19 +1428,19 @@ async def test_priority_overtakes_waiting_background_request(auth):
 async def test_default_budget_reserves_twenty_of_ninety_calls(auth):
     """Default budget anticipates the March 2027 limit with headroom."""
     for _ in range(70):
-        auth._record_request()
+        auth._record_request()  # noqa: SLF001
     with pytest.raises(ApiError, match="budget exhausted"):
-        async with auth._request_slot():
+        async with auth._request_slot():  # noqa: SLF001
             pytest.fail("Background budget exhausted")
-    async with auth._request_slot(priority=True):
-        auth._record_request()
+    async with auth._request_slot(priority=True):  # noqa: SLF001
+        auth._record_request()  # noqa: SLF001
     for _ in range(19):
-        auth._record_request()
+        auth._record_request()  # noqa: SLF001
     with pytest.raises(ApiError, match="budget exhausted"):
-        async with auth._request_slot(priority=True):
+        async with auth._request_slot(priority=True):  # noqa: SLF001
             pytest.fail("Total budget exhausted")
     auth.configure_request_budget(None)
-    async with auth._request_slot():
+    async with auth._request_slot():  # noqa: SLF001
         pass
 
 
@@ -1449,30 +1449,31 @@ async def test_budget_reopens_after_rolling_window(auth, monkeypatch):
     clock = 10000.0
     monkeypatch.setattr("pyatmo.auth.monotonic", lambda: clock)
     auth.configure_request_budget(2, 1)
-    auth._record_request()
+    auth._record_request()  # noqa: SLF001
     assert auth.request_retry_after() == 3600
     assert auth.request_retry_after(priority=True) == 0
     with pytest.raises(LocalRateLimitError) as error:
-        async with auth._request_slot():
+        async with auth._request_slot():  # noqa: SLF001
             pytest.fail("Budget exhausted")
     assert error.value.retry_after == 3600
     clock += 3600
-    async with auth._request_slot():
+    async with auth._request_slot():  # noqa: SLF001
         assert auth.calls_in_last_hour == 0
 
 
 async def test_cancelled_priority_waiter_releases_queue(auth):
     """Cancellation must not strand background callers."""
+
     async def command():
-        async with auth._request_slot(priority=True):
+        async with auth._request_slot(priority=True):  # noqa: SLF001
             pass
 
-    async with auth._request_slot():
+    async with auth._request_slot():  # noqa: SLF001
         task = asyncio.create_task(command())
         await asyncio.sleep(0)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
     async with asyncio.timeout(1):
-        async with auth._request_slot():
+        async with auth._request_slot():  # noqa: SLF001
             pass
