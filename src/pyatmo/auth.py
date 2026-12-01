@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import asyncio
+from collections import deque
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from json import JSONDecodeError
 import logging
+from time import monotonic
 from typing import Any, Final
 from urllib.parse import urlsplit, urlunsplit
 
@@ -21,7 +26,7 @@ from tenacity import (
     RetryCallState,
     before_sleep_log,
     retry,
-    retry_if_exception_type,
+    retry_if_exception,
     stop_after_attempt,
     wait_combine,
     wait_exponential,
@@ -52,7 +57,8 @@ MAX_RETRIES = 4  # total attempts
 INITIAL_BACKOFF = 1  # seconds
 MULTIPLIER = 1
 MAX_BACKOFF = 8  # cap on a single fallback wait
-MAX_RETRY_AFTER = 60  # cap on an honored server Retry-After hint
+MAX_RETRY_AFTER = 60  # maximum inline wait; longer cooldowns fail fast
+RATE_LIMIT_WINDOW = 3600
 
 # Rendering of a webhook URL for logs - see _redact_webhook_url.
 REDACTED_PLACEHOLDER: Final[str] = "<redacted>"
@@ -159,14 +165,21 @@ def _home_suffix(params: dict[str, Any] | None) -> str:
 def _wait_retry_after(retry_state: RetryCallState) -> float:
     """Wait strategy honoring a server Retry-After, else bounded backoff.
 
-    Prefers the ``retry_after`` carried by ``ApiTooManyRequestError`` (capped
-    at ``MAX_RETRY_AFTER``); otherwise falls back to a jittered, bounded
+    Prefers the ``retry_after`` carried by ``ApiTooManyRequestError``;
+    otherwise falls back to a jittered, bounded
     exponential backoff.
     """
     exc = retry_state.outcome.exception() if retry_state.outcome else None
     if isinstance(exc, ApiTooManyRequestError) and exc.retry_after is not None:
-        return min(exc.retry_after, MAX_RETRY_AFTER)
+        return exc.retry_after
     return _fallback_wait(retry_state)
+
+
+def _retry_concurrency(exc: BaseException) -> bool:
+    """Retry short concurrency failures, never long server cooldowns inline."""
+    return isinstance(exc, ApiTooManyRequestError) and (
+        exc.retry_after is None or exc.retry_after <= MAX_RETRY_AFTER
+    )
 
 
 class AbstractAsyncAuth(ABC):
@@ -181,6 +194,42 @@ class AbstractAsyncAuth(ABC):
 
         self.websession: ClientSession = websession
         self.base_url: str = base_url
+        self._request_lock = asyncio.Lock()
+        self._cooldown_until = 0.0
+        self._request_times: deque[float] = deque()
+
+    @property
+    def calls_in_last_hour(self) -> int:
+        """Count actual JSON API attempts, including retries, for this auth."""
+        cutoff = monotonic() - RATE_LIMIT_WINDOW
+        while self._request_times and self._request_times[0] <= cutoff:
+            self._request_times.popleft()
+        return len(self._request_times)
+
+    @asynccontextmanager
+    async def _request_slot(self) -> AsyncIterator[None]:
+        """Serialize JSON requests and respect a shared server cooldown."""
+        async with self._request_lock:
+            remaining = self._cooldown_until - monotonic()
+            if remaining > MAX_RETRY_AFTER:
+                msg = f"Netatmo API cooldown active ({remaining:.1f}s remaining)"
+                raise ApiError(msg, status=TOO_MANY_REQUESTS_ERROR_CODE)
+            if remaining > 0:
+                await asyncio.sleep(remaining)
+            yield
+
+    def _record_request(self) -> None:
+        """Record an actual HTTP attempt immediately before dispatch."""
+        _ = self.calls_in_last_hour
+        self._request_times.append(monotonic())
+
+    def _record_cooldown(self, resp: ClientResponse) -> None:
+        """Share Retry-After across callers, including unrecognized 429s."""
+        delay = _parse_retry_after(resp.headers.get("Retry-After"))
+        if delay is None:
+            delay = INITIAL_BACKOFF
+        self._cooldown_until = max(self._cooldown_until, monotonic() + delay)
+        LOG.debug("Netatmo HTTP 429: shared cooldown %.1fs", delay)
 
     @abstractmethod
     async def async_get_access_token(self) -> str:
@@ -222,7 +271,7 @@ class AbstractAsyncAuth(ABC):
         raise ApiError(msg)
 
     @retry(
-        retry=retry_if_exception_type(ApiTooManyRequestError),
+        retry=retry_if_exception(_retry_concurrency),
         stop=stop_after_attempt(MAX_RETRIES),
         wait=_wait_retry_after,
         before_sleep=before_sleep_log(LOG, logging.DEBUG),
@@ -248,21 +297,23 @@ class AbstractAsyncAuth(ABC):
     ) -> ClientResponse:
         """Wrap async post requests."""
 
-        access_token: str = await self.get_access_token()
-        headers: dict[str, str] = {AUTHORIZATION_HEADER: f"Bearer {access_token}"}
+        async with self._request_slot():
+            access_token: str = await self.get_access_token()
+            headers: dict[str, str] = {AUTHORIZATION_HEADER: f"Bearer {access_token}"}
 
-        req_args: dict[str, Any] = self.prepare_request_arguments(params)
+            req_args: dict[str, Any] = self.prepare_request_arguments(params)
 
-        async with self.websession.post(
-            url,
-            **req_args,
-            headers=headers,
-            timeout=DEFAULT_TIMEOUT,
-        ) as resp:
-            return await self.process_response(resp, url, params=params)
+            self._record_request()
+            async with self.websession.post(
+                url,
+                **req_args,
+                headers=headers,
+                timeout=DEFAULT_TIMEOUT,
+            ) as resp:
+                return await self.process_response(resp, url, params=params)
 
     @retry(
-        retry=retry_if_exception_type(ApiTooManyRequestError),
+        retry=retry_if_exception(_retry_concurrency),
         stop=stop_after_attempt(MAX_RETRIES),
         wait=_wait_retry_after,
         before_sleep=before_sleep_log(LOG, logging.DEBUG),
@@ -288,19 +339,21 @@ class AbstractAsyncAuth(ABC):
     ) -> ClientResponse:
         """Wrap async get requests returning JSON."""
 
-        access_token: str = await self.get_access_token()
-        headers: dict[str, str] = {AUTHORIZATION_HEADER: f"Bearer {access_token}"}
+        async with self._request_slot():
+            access_token: str = await self.get_access_token()
+            headers: dict[str, str] = {AUTHORIZATION_HEADER: f"Bearer {access_token}"}
 
-        async with self.websession.get(
-            url,
-            params=params,
-            headers=headers,
-            timeout=DEFAULT_TIMEOUT,
-        ) as resp:
-            return await self.process_response(resp, url, params=params)
+            self._record_request()
+            async with self.websession.get(
+                url,
+                params=params,
+                headers=headers,
+                timeout=DEFAULT_TIMEOUT,
+            ) as resp:
+                return await self.process_response(resp, url, params=params)
 
     @retry(
-        retry=retry_if_exception_type(ApiTooManyRequestError),
+        retry=retry_if_exception(_retry_concurrency),
         stop=stop_after_attempt(MAX_RETRIES),
         wait=_wait_retry_after,
         before_sleep=before_sleep_log(LOG, logging.DEBUG),
@@ -320,15 +373,17 @@ class AbstractAsyncAuth(ABC):
     async def async_delete_request(self, url: str) -> ClientResponse:
         """Wrap async delete requests."""
 
-        access_token: str = await self.get_access_token()
-        headers: dict[str, str] = {AUTHORIZATION_HEADER: f"Bearer {access_token}"}
+        async with self._request_slot():
+            access_token: str = await self.get_access_token()
+            headers: dict[str, str] = {AUTHORIZATION_HEADER: f"Bearer {access_token}"}
 
-        async with self.websession.delete(
-            url,
-            headers=headers,
-            timeout=DEFAULT_TIMEOUT,
-        ) as resp:
-            return await self.process_response(resp, url)
+            self._record_request()
+            async with self.websession.delete(
+                url,
+                headers=headers,
+                timeout=DEFAULT_TIMEOUT,
+            ) as resp:
+                return await self.process_response(resp, url)
 
     async def get_access_token(self) -> str:
         """Get access token."""
@@ -340,7 +395,7 @@ class AbstractAsyncAuth(ABC):
 
     def prepare_request_arguments(self, params: dict | None) -> dict:
         """Prepare request arguments."""
-        req_args: dict[str, Any] = {"data": params if params is not None else {}}
+        req_args: dict[str, Any] = {"data": dict(params) if params is not None else {}}
 
         if "params" in req_args["data"]:
             req_args["params"] = req_args["data"]["params"]
@@ -368,6 +423,8 @@ class AbstractAsyncAuth(ABC):
         resp_content: bytes = await resp.read()
 
         if not resp.ok:
+            if resp_status == TOO_MANY_REQUESTS_ERROR_CODE:
+                self._record_cooldown(resp)
             LOG.debug(
                 "The Netatmo API returned %s (%s)%s",
                 resp_content,
