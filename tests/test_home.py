@@ -1000,7 +1000,7 @@ async def test_concurrent_identical_thermmode_commands(async_home):
     entered = asyncio.Event()
     release = asyncio.Event()
 
-    async def send(**kwargs):
+    async def send(**_kwargs):
         entered.set()
         await release.wait()
         return MockResponse({"status": "ok"}, 200)
