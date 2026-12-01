@@ -41,8 +41,9 @@ from pyatmo.const import (
     ERRORS,
     FORBIDDEN_ERROR_CODE,
     HOME,
-    SETTHERMMODE_ENDPOINT,
+    SETROOMTHERMPOINT_ENDPOINT,
     SETSTATE_ENDPOINT,
+    SETTHERMMODE_ENDPOINT,
     SWITCHHOMESCHEDULE_ENDPOINT,
     THROTTLING_ERROR_CODE,
     TOO_MANY_REQUESTS_ERROR_CODE,
@@ -341,11 +342,11 @@ class AbstractAsyncAuth(ABC):
     ) -> ClientResponse:
         """Wrap async post requests."""
 
-        priority = urlsplit(url).path in {
+        priority = urlsplit(url).path.lstrip("/") in {
             SETTHERMMODE_ENDPOINT,
             SETSTATE_ENDPOINT,
             SWITCHHOMESCHEDULE_ENDPOINT,
-            "/api/setroomthermpoint",
+            SETROOMTHERMPOINT_ENDPOINT,
         }
         async with self._request_slot(priority=priority):
             access_token: str = await self.get_access_token()
