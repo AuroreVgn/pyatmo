@@ -292,13 +292,15 @@ class AbstractAsyncAuth(ABC):
         _ = self.calls_in_last_hour
         self._request_times.append(monotonic())
 
-    def _record_cooldown(self, resp: ClientResponse) -> None:
+    def _record_cooldown(
+        self, resp: ClientResponse, *, fallback: float = INITIAL_BACKOFF
+    ) -> None:
         """Share Retry-After across callers, including unrecognized 429s."""
         delay = _parse_retry_after(resp.headers.get("Retry-After"))
         if delay is None:
-            delay = INITIAL_BACKOFF
+            delay = fallback
         self._cooldown_until = max(self._cooldown_until, monotonic() + delay)
-        LOG.debug("Netatmo HTTP 429: shared cooldown %.1fs", delay)
+        LOG.debug("Netatmo HTTP %s: shared cooldown %.1fs", resp.status, delay)
 
     @abstractmethod
     async def async_get_access_token(self) -> str:
@@ -550,7 +552,7 @@ class AbstractAsyncAuth(ABC):
                 resp_status == FORBIDDEN_ERROR_CODE
                 and error_code == THROTTLING_ERROR_CODE
             ):
-                self._record_cooldown(resp)
+                self._record_cooldown(resp, fallback=60)
                 raise ApiThrottlingError(message, status=resp_status, code=error_code)
 
             # Deliberately no special case for a rejected home id here: the
