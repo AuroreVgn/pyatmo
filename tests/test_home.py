@@ -1018,3 +1018,31 @@ async def test_concurrent_identical_thermmode_commands(async_home):
         request.assert_awaited_once()
         assert await async_home.async_set_thermmode("away")
         assert request.await_count == 2
+
+
+async def test_contradictory_thermmode_commands_keep_order(async_home):
+    """An intervening mode must prevent coalescing identical commands."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    modes = []
+
+    async def send(**kwargs):
+        modes.append(kwargs["params"]["mode"])
+        entered.set()
+        await release.wait()
+        return MockResponse({"status": "ok"}, 200)
+
+    with patch(
+        "pyatmo.auth.AbstractAsyncAuth.async_post_api_request",
+        AsyncMock(side_effect=send),
+    ):
+        async with asyncio.timeout(2):
+            first = asyncio.create_task(async_home.async_set_thermmode("away"))
+            await entered.wait()
+            second = asyncio.create_task(async_home.async_set_thermmode("schedule"))
+            await asyncio.sleep(0)
+            third = asyncio.create_task(async_home.async_set_thermmode("away"))
+            await asyncio.sleep(0)
+            release.set()
+            assert await asyncio.gather(first, second, third) == [True, True, True]
+    assert modes == ["away", "schedule", "away"]
