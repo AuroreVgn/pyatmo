@@ -5,14 +5,13 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 import asyncio
 from collections import deque
-from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from json import JSONDecodeError
 import logging
 from time import monotonic
-from typing import Any, Final
+from typing import Any, Final, TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 
 from aiohttp import (
@@ -59,6 +58,9 @@ from pyatmo.exceptions import (
     LocalRateLimitError,
 )
 from pyatmo.helpers import home_suffix
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 LOG: logging.Logger = logging.getLogger(__name__)
 
@@ -237,7 +239,9 @@ class AbstractAsyncAuth(ABC):
             "calls_last_hour": count,
             "hourly_budget": self._hourly_budget,
             "command_reserve": self._command_reserve,
-            "remaining": None if self._hourly_budget is None else max(0, self._hourly_budget - count),
+            "remaining": None
+            if self._hourly_budget is None
+            else max(0, self._hourly_budget - count),
             "total_requests": self._total_requests,
             "rate_limit_responses": self._rate_limit_responses,
             "local_rejections": self._local_rejections,
@@ -253,7 +257,9 @@ class AbstractAsyncAuth(ABC):
             if count >= limit:
                 delay = max(
                     delay,
-                    self._request_times[count - limit] + RATE_LIMIT_WINDOW - monotonic(),
+                    self._request_times[count - limit]
+                    + RATE_LIMIT_WINDOW
+                    - monotonic(),
                 )
         return delay
 
@@ -262,11 +268,15 @@ class AbstractAsyncAuth(ABC):
     ) -> None:
         """Set an optional local rolling budget, reserving calls for commands."""
         if hourly_limit is not None and hourly_limit <= 0:
-            raise ValueError("Hourly limit must be positive")
-        if command_reserve < 0 or (
-            hourly_limit is None and command_reserve != 0
-        ) or (hourly_limit is not None and command_reserve >= hourly_limit):
-            raise ValueError("Invalid command reserve")
+            msg = "Hourly limit must be positive"
+            raise ValueError(msg)
+        if (
+            command_reserve < 0
+            or (hourly_limit is None and command_reserve != 0)
+            or (hourly_limit is not None and command_reserve >= hourly_limit)
+        ):
+            msg = "Invalid command reserve"
+            raise ValueError(msg)
         self._hourly_budget = hourly_limit
         self._command_reserve = command_reserve
 
