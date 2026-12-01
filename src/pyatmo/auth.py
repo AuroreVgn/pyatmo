@@ -11,7 +11,7 @@ from email.utils import parsedate_to_datetime
 from json import JSONDecodeError
 import logging
 from time import monotonic
-from typing import Any, Final, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlsplit, urlunsplit
 
 from aiohttp import (
