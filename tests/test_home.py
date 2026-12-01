@@ -1,5 +1,6 @@
 """Define tests for home module."""
 
+import asyncio
 import json
 import logging
 from unittest.mock import AsyncMock, patch
@@ -992,3 +993,28 @@ async def test_known_status_rooms_never_warn(async_home, caplog):
         )
 
     assert _home_warnings(caplog) == []
+
+
+async def test_concurrent_identical_thermmode_commands(async_home):
+    """Concurrent identical commands share one HTTP request."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def send(**kwargs):
+        entered.set()
+        await release.wait()
+        return MockResponse({"status": "ok"}, 200)
+
+    with patch(
+        "pyatmo.auth.AbstractAsyncAuth.async_post_api_request",
+        AsyncMock(side_effect=send),
+    ) as request:
+        first = asyncio.create_task(async_home.async_set_thermmode("away"))
+        await entered.wait()
+        second = asyncio.create_task(async_home.async_set_thermmode("away"))
+        await asyncio.sleep(0)
+        release.set()
+        assert await asyncio.gather(first, second) == [True, True]
+        request.assert_awaited_once()
+        assert await async_home.async_set_thermmode("away")
+        assert request.await_count == 2
