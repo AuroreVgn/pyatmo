@@ -1422,3 +1422,22 @@ async def test_priority_overtakes_waiting_background_request(auth):
         await asyncio.sleep(0)
     await asyncio.gather(background, command)
     assert order == [True, False]
+
+
+async def test_default_budget_reserves_twenty_of_ninety_calls(auth):
+    """Default budget anticipates the March 2027 limit with headroom."""
+    for _ in range(70):
+        auth._record_request()
+    with pytest.raises(ApiError, match="budget exhausted"):
+        async with auth._request_slot():
+            pytest.fail("Background budget exhausted")
+    async with auth._request_slot(priority=True):
+        auth._record_request()
+    for _ in range(19):
+        auth._record_request()
+    with pytest.raises(ApiError, match="budget exhausted"):
+        async with auth._request_slot(priority=True):
+            pytest.fail("Total budget exhausted")
+    auth.configure_request_budget(None)
+    async with auth._request_slot():
+        pass
