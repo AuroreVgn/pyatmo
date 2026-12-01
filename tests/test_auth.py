@@ -1390,3 +1390,35 @@ def test_prepare_request_arguments_preserves_retry_payload(auth):
     second = auth.prepare_request_arguments(params)
     assert first == second
     assert params == {"params": {"home_id": "home"}, "json": {"zones": []}}
+
+
+async def test_budget_reserves_calls_for_commands(auth):
+    """Background requests cannot consume the reserved command budget."""
+    auth.configure_request_budget(3, 1)
+    auth._record_request()
+    auth._record_request()
+    with pytest.raises(ApiError, match="budget exhausted"):
+        async with auth._request_slot():
+            pytest.fail("Background request should be blocked")
+    async with auth._request_slot(priority=True):
+        auth._record_request()
+    with pytest.raises(ApiError, match="budget exhausted"):
+        async with auth._request_slot(priority=True):
+            pytest.fail("Hard local limit should apply to commands too")
+
+
+async def test_priority_overtakes_waiting_background_request(auth):
+    """A queued control request precedes queued background requests."""
+    order = []
+
+    async def request(priority):
+        async with auth._request_slot(priority=priority):
+            order.append(priority)
+
+    async with auth._request_slot():
+        background = asyncio.create_task(request(False))
+        await asyncio.sleep(0)
+        command = asyncio.create_task(request(True))
+        await asyncio.sleep(0)
+    await asyncio.gather(background, command)
+    assert order == [True, False]
