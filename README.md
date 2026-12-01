@@ -53,7 +53,7 @@ These local defaults are design choices, not additional limits imposed by Netatm
 
 JSON API requests are serialized per authentication instance. Pending heating and device control commands (`setthermmode`, `setroomthermpoint`, `switchhomeschedule`, and `setstate`) take precedence over queued non-priority requests without interrupting an active request. Identical concurrent thermostat mode commands on the same home share a single operation; later commands are not suppressed.
 
-HTTP 429 responses establish a shared cooldown using the server's `Retry-After` header when available. Known concurrency errors may be retried with bounded exponential backoff and jitter when no server hint is available. Server hints longer than 60 seconds are not retried inline; the full cooldown is retained. Other HTTP 429 errors are not automatically retried. Requests exceeding the local budget raise an `ApiError` with status 429 without sending an HTTP request.
+HTTP 429 responses establish a shared cooldown using the server's `Retry-After` header when available. Known concurrency errors may be retried with bounded exponential backoff and jitter when no server hint is available. Server hints longer than 60 seconds are not retried inline; the full cooldown is retained. Other HTTP 429 errors are not automatically retried. Requests exceeding the local budget raise a `LocalRateLimitError` (a subclass of `ApiError`) with status 429 without sending an HTTP request.
 
 ### Configuring the budget
 
@@ -70,6 +70,8 @@ auth.configure_request_budget(None)
 ```
 
 Disabling the budget does not disable request serialization or server cooldown handling. The rolling count of JSON HTTP attempts, including retries, is available through `auth.calls_in_last_hour`.
+
+The delay before a local request can be dispatched is available through `auth.request_retry_after()` (or `auth.request_retry_after(priority=True)` for control commands). HTTP 403 with Netatmo code 26 also establishes a shared cooldown, defaulting to 60 seconds when no server hint is available.
 
 ### Limitations
 
