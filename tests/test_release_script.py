@@ -409,6 +409,7 @@ class TestBumpCommandErrorPath:
         changelog = tmp_path / "CHANGELOG.md"
         changelog.write_text(EMPTY_UNRELEASED, encoding="utf-8")
         monkeypatch.setattr(release, "CHANGELOG", changelog)
+        monkeypatch.setattr(release, "_latest_tag", lambda: "v9.4.0")
 
         assert release.main(["--bump", "minor", "--dry-run"]) == 1
         captured = capsys.readouterr()
